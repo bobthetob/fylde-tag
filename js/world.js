@@ -292,7 +292,8 @@ export class World {
     const atlasMat = makeAtlasMaterial(this.atlas);
     const builders = new Map();
     const bFor = (x, z) => { const ch = this._chunk(x, z); let b = builders.get(ch); if (!b) { b = new GeoBuilder(true); builders.set(ch, b); } return b; };
-    for (const bd of map.buildings) this._addBuilding(bd, bFor, rand);
+    const hdr = (map.version || 2) >= 3 ? 7 : 6;
+    for (const bd of map.buildings) this._addBuilding(bd, bFor, rand, hdr);
     for (const [ch, b] of builders) ch.city.add(new THREE.Mesh(b.build(), atlasMat));
 
     // ---- fences, trees, lamps, cars ----
@@ -315,10 +316,15 @@ export class World {
       .forEach(([len, x, z, ry]) => { const f = new THREE.Mesh(new THREE.PlaneGeometry(len, H), fenceMat); f.position.set(x, tr.min + H / 2 - 5, z); f.rotation.y = ry; this.group.add(f); });
   }
 
-  // bd = [ridge, eave, base, style, front, pitched, x0, z0, x1, z1, ...] (heights relative to base)
-  _addBuilding(bd, bFor, rand) {
+  // bd = [ridge, eave, base, style, front, pitched, bottom, x0, z0, x1, z1, ...] (heights relative to base).
+  // bottom > 0: an upper section of a bigger building (e.g. a sports hall rising out of a lower block);
+  // its walls start on the lower section's roof.
+  // styles: 0/1 houses, 2 garage, 3 office, 4 industrial, 5 church, 6 civic (health centre, library, shops),
+  // 7 sports / pool hall, 8 school or college
+  _addBuilding(bd, bFor, rand, hdr = 7) {
     const [ridgeR, eaveR, base, style, front, pitched] = bd;
-    const pts = []; for (let i = 6; i < bd.length; i += 2) pts.push([bd[i], bd[i + 1]]);
+    const bottom = hdr >= 7 ? bd[6] : 0;
+    const pts = []; for (let i = hdr; i < bd.length; i += 2) pts.push([bd[i], bd[i + 1]]);
     if (pts.length < 3) return;
     let cx = 0, cz = 0; for (const [x, z] of pts) { cx += x; cz += z; } cx /= pts.length; cz /= pts.length;
     const b = bFor(cx, cz);
@@ -335,6 +341,9 @@ export class World {
     } else if (style === 2) { wall = T.brickPlain; plain = T.brickPlain; rowH = 2.6; }
     else if (style === 3) { wall = rand() < 0.5 ? T.office : T.school; plain = wall; rowH = 3.6; }
     else if (style === 4) { wall = T.cladding; plain = T.cladding; rowH = 4; }
+    else if (style === 6) { wall = T.civic; plain = T.civic; rowH = 3.8; }
+    else if (style === 7) { wall = T.hall; plain = T.hall; rowH = 99; }
+    else if (style === 8) { wall = T.school; plain = T.school; rowH = 3.7; }
     else { wall = T.church; plain = T.church; rowH = 4; }
 
     // real heights from LiDAR: hipped roof where the scan shows a pitched roof on a roughly rectangular footprint
@@ -347,9 +356,12 @@ export class World {
     const eaveAbs = base + eaveRel;
     const storeys = Math.max(1, Math.round(eaveRel / rowH));
     const vScale = storeys / eaveRel;
-    const yBot = base - 1.5; // sink walls into slopes
+    const yBot = bottom > 0 ? base + bottom : base - 1.5; // sink walls into slopes
+    const wallBot = base + bottom;
+    const tileW = style === 7 ? 4.5 : 3;
+    const parapet = !roof && !house && style !== 2 && style !== 4 && eaveRel > 3.5 ? 0.45 : 0;
 
-    const shade = 0.88 + rand() * 0.14;
+    const shade = style >= 6 ? 0.95 + rand() * 0.05 : 0.88 + rand() * 0.14;
     const cTop = new THREE.Color(shade, shade, shade), cBot = new THREE.Color(shade * 0.72, shade * 0.72, shade * 0.74);
 
     let back = -1;
@@ -359,7 +371,7 @@ export class World {
     }
 
     const wallQuad = (x1, z1, x2, z2, nx, nz, u0, u1, y0, y1, tile) => {
-      const c0 = y0 <= base + 0.01 ? cBot : cTop;
+      const c0 = y0 <= base + 0.01 || (bottom > 0 && y0 <= wallBot + 0.01) ? cBot : cTop;
       const v0 = (y0 - base) * vScale, v1 = (y1 - base) * vScale - (y1 >= eaveAbs - 0.01 ? 0.0001 : 0);
       const a = b.vert(x1, y0, z1, nx, 0, nz, c0, u0, v0, tile);
       const b2 = b.vert(x2, y0, z2, nx, 0, nz, c0, u1, v0, tile);
@@ -372,14 +384,34 @@ export class World {
       const [x1, z1] = pts[i], [x2, z2] = pts[(i + 1) % pts.length];
       const len = Math.hypot(x2 - x1, z2 - z1); if (len < 0.01) continue;
       const nx = (z2 - z1) / len, nz = -(x2 - x1) / len;
-      const n = Math.max(1, Math.round(len / 3));
+      const n = Math.max(1, Math.round(len / tileW));
       let tile = wall;
       if (house && i !== front && i !== back && len < 6.5) tile = plain;
       if (len < 1.8) tile = plain;
       if (style === 2) tile = (i === front) ? T.garage : T.brickPlain;
       // plinth below ground level on slopes
-      wallQuad(x1, z1, x2, z2, nx, nz, 0, n, yBot, base, plain);
-      if (house && i === front && len >= 2.4) {
+      if (bottom <= 0) wallQuad(x1, z1, x2, z2, nx, nz, 0, n, yBot, base, plain);
+      if (parapet) {
+        // low wall around a flat roof (outside face + inside face)
+        const pc = new THREE.Color(shade * 0.62, shade * 0.63, shade * 0.64);
+        const y0 = eaveAbs, y1 = eaveAbs + parapet;
+        const a = b.vert(x1, y0, z1, nx, 0, nz, pc, 0, 0, T.flatRoof), b2 = b.vert(x2, y0, z2, nx, 0, nz, pc, len / 4, 0, T.flatRoof);
+        const c = b.vert(x2, y1, z2, nx, 0, nz, pc, len / 4, 0.1, T.flatRoof), d = b.vert(x1, y1, z1, nx, 0, nz, pc, 0, 0.1, T.flatRoof);
+        b.idx.push(a, c, b2, a, d, c);
+        const e = b.vert(x1, y0, z1, -nx, 0, -nz, pc, 0, 0, T.flatRoof), f2 = b.vert(x2, y0, z2, -nx, 0, -nz, pc, len / 4, 0, T.flatRoof);
+        const g2 = b.vert(x2, y1, z2, -nx, 0, -nz, pc, len / 4, 0.1, T.flatRoof), h2 = b.vert(x1, y1, z1, -nx, 0, -nz, pc, 0, 0.1, T.flatRoof);
+        b.idx.push(e, f2, g2, e, g2, h2);
+      }
+      if ((style === 6 || style === 8) && i === front && bottom <= 0 && len >= 9) {
+        // glazed entrance / atrium in the middle of the side facing the road or car park
+        const k = Math.max(1, Math.round(n / 2) - 1), w = Math.min(3, n - 2), t0 = k / n, t1 = (k + w) / n;
+        const px = (t) => x1 + (x2 - x1) * t, pz = (t) => z1 + (z2 - z1) * t;
+        const y1s = base + eaveRel / storeys;
+        wallQuad(x1, z1, px(t0), pz(t0), nx, nz, 0, k, base, eaveAbs, tile);
+        wallQuad(px(t0), pz(t0), px(t1), pz(t1), nx, nz, 0, w, base, y1s, T.entrance);
+        if (storeys > 1) wallQuad(px(t0), pz(t0), px(t1), pz(t1), nx, nz, 0, w, y1s, eaveAbs, T.glass);
+        wallQuad(px(t1), pz(t1), x2, z2, nx, nz, 0, n - k - w, base, eaveAbs, tile);
+      } else if (house && i === front && len >= 2.4) {
         const k = Math.floor(n / 2), t0 = k / n, t1 = (k + 1) / n;
         const px = (t) => x1 + (x2 - x1) * t, pz = (t) => z1 + (z2 - z1) * t;
         if (k > 0) wallQuad(x1, z1, px(t0), pz(t0), nx, nz, 0, k, base, eaveAbs, tile);
@@ -387,7 +419,7 @@ export class World {
         if (storeys > 1) wallQuad(px(t0), pz(t0), px(t1), pz(t1), nx, nz, 0, 1, base + eaveRel / storeys, eaveAbs, tile);
         if (k + 1 < n) wallQuad(px(t1), pz(t1), x2, z2, nx, nz, 0, n - k - 1, base, eaveAbs, tile);
       } else {
-        wallQuad(x1, z1, x2, z2, nx, nz, 0, style === 2 && i === front ? 1 : n, base, eaveAbs, tile);
+        wallQuad(x1, z1, x2, z2, nx, nz, 0, style === 2 && i === front ? 1 : n, wallBot, eaveAbs, tile);
       }
     }
 

@@ -11,6 +11,8 @@ export const T = {
   roofBrown: 18, roofSlate: 19, roofRed: 20, flatRoof: 21,
   // plain (side wall) versions of the six house wall materials
   plainRed: 22, plainDark: 23, plainBuff: 24, plainWhite: 25, plainCream: 26, plainPebble: 27,
+  // public buildings: health centre / library panels, sports or pool hall, glazed atrium, entrance doors
+  civic: 28, hall: 29, glass: 30, entrance: 31,
 };
 export const HOUSE_WALLS = [
   { win: T.brickRed, plain: T.plainRed, w: 5 },
@@ -134,6 +136,47 @@ export function makeAtlas() {
   roof(T.roofSlate, [86, 90, 98], true);
   roof(T.roofRed, [150, 74, 56], false);
   { const [x, y] = at(T.flatRoof); render(g, x, y, [112, 112, 110], true, r); }
+  // modern public building, one storey per tile: light render panels, ribbon window, grey cladding band
+  { const [x, y] = at(T.civic); render(g, x, y, [226, 228, 224], false, r);
+    g.fillStyle = 'rgba(0,0,0,0.10)'; for (let i = 0; i < 4; i++) g.fillRect(x + i * 64, y, 2, TILE); g.fillRect(x, y + 128, TILE, 2);
+    g.fillStyle = '#6f7b84'; g.fillRect(x, y + 212, TILE, 44);
+    g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(x, y + 212, TILE, 4);
+    const gr = g.createLinearGradient(x, y + 58, x + TILE, y + 188); gr.addColorStop(0, '#8aa6ba'); gr.addColorStop(0.5, '#3c5466'); gr.addColorStop(1, '#22313d');
+    g.fillStyle = '#4a545b'; g.fillRect(x, y + 54, TILE, 140);
+    g.fillStyle = gr; g.fillRect(x, y + 60, TILE, 128);
+    g.fillStyle = '#b7bec4'; for (let i = 0; i < 4; i++) g.fillRect(x + i * 64 - 2, y + 54, 5, 140);
+    g.fillStyle = 'rgba(255,255,255,0.14)';
+    g.beginPath(); g.moveTo(x + 10, y + 188); g.lineTo(x + 70, y + 60); g.lineTo(x + 100, y + 60); g.lineTo(x + 40, y + 188); g.fill(); }
+  // sports / pool hall, one tile = whole wall height: blockwork base, profiled cladding, high glazing strip, coping
+  { const [x, y] = at(T.hall);
+    for (let i = 0; i < 64; i++) { g.fillStyle = i % 2 ? '#c4cacf' : '#d3d8dc'; g.fillRect(x + i * 4, y, 4, TILE); }
+    g.fillStyle = '#7d8a93'; g.fillRect(x, y, TILE, 12);
+    const gr = g.createLinearGradient(x, y + 20, x, y + 62); gr.addColorStop(0, '#9fb8cc'); gr.addColorStop(1, '#2c3e4c');
+    g.fillStyle = '#4b555c'; g.fillRect(x, y + 18, TILE, 48);
+    g.fillStyle = gr; g.fillRect(x, y + 22, TILE, 40);
+    g.fillStyle = '#b7bec4'; for (let i = 0; i < 6; i++) g.fillRect(x + i * 43, y + 18, 4, 48);
+    g.fillStyle = '#2f6f8f'; g.fillRect(x, y + 150, TILE, 8);
+    for (let j = 0; j < 14; j++) for (let i = -1; i < 9; i++) {
+      const v = (r() - 0.5) * 18; g.fillStyle = hex(122 + v, 126 + v, 128 + v);
+      g.fillRect(x + i * 32 + (j % 2) * 16 + 1, y + 160 + j * 7 + 1, 30, 5); } }
+  // curtain-wall glazing (atrium / entrance hall), one storey per tile
+  { const [x, y] = at(T.glass);
+    const gr = g.createLinearGradient(x, y, x + TILE, y + TILE); gr.addColorStop(0, '#a9c3d4'); gr.addColorStop(0.5, '#47637a'); gr.addColorStop(1, '#26384a');
+    g.fillStyle = gr; g.fillRect(x, y, TILE, TILE);
+    g.fillStyle = 'rgba(255,255,255,0.13)';
+    g.beginPath(); g.moveTo(x, y + 200); g.lineTo(x + 120, y); g.lineTo(x + 170, y); g.lineTo(x, y + 256); g.fill();
+    g.fillStyle = '#c9ced2'; for (let i = 0; i < 4; i++) g.fillRect(x + i * 64 - 3, y, 6, TILE);
+    g.fillRect(x, y, TILE, 6); g.fillRect(x, y + 150, TILE, 5); }
+  // entrance: glazed sliding doors under a canopy
+  { const [x, y] = at(T.entrance);
+    const gr = g.createLinearGradient(x, y, x + TILE, y + TILE); gr.addColorStop(0, '#a9c3d4'); gr.addColorStop(0.5, '#47637a'); gr.addColorStop(1, '#26384a');
+    g.fillStyle = gr; g.fillRect(x, y, TILE, TILE);
+    g.fillStyle = '#c9ced2'; for (let i = 0; i < 4; i++) g.fillRect(x + i * 64 - 3, y, 6, TILE);
+    g.fillStyle = '#5a6670'; g.fillRect(x, y + 40, TILE, 22);
+    g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(x, y + 62, TILE, 10);
+    g.fillStyle = '#1d2a35'; g.fillRect(x + 64, y + 86, 128, 170);
+    g.fillStyle = '#9db3c4'; g.fillRect(x + 70, y + 92, 56, 164); g.fillRect(x + 130, y + 92, 56, 164);
+    g.fillStyle = '#f2f2ee'; g.font = 'bold 22px sans-serif'; g.textAlign = 'center'; g.fillText('WELCOME', x + 128, y + 30); }
 
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;

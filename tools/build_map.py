@@ -196,11 +196,33 @@ def outer_rings(e):
 
 
 roads, areas, labels, wood_polys, osm_buildings = [], [], [], [], []
+use_polys = []   # (polygon, use, is_building) from OSM tags: what a building is used for
+
+
+def building_use(t):
+    am, le, bu = t.get("amenity"), t.get("leisure"), t.get("building")
+    if le in ("sports_centre", "sports_hall", "swimming_pool", "fitness_centre") or bu in ("sports_hall", "sports_centre"): return "leisure"
+    if am in ("clinic", "doctors", "hospital", "dentist", "library", "community_centre", "social_centre", "townhall") or bu in ("civic", "public", "hospital"): return "civic"
+    if am in ("school", "college", "university", "kindergarten") or bu in ("school", "college", "university", "kindergarten"): return "school"
+    if am in ("place_of_worship",) or bu in ("church", "chapel"): return "church"
+    if bu in ("retail", "supermarket", "commercial", "office") or t.get("shop"): return "shop"
+    nm = (t.get("name") or "").lower()
+    if any(w in nm for w in ("health", "medical", "surgery", "clinic", "library", "community centre")): return "civic"
+    if any(w in nm for w in ("leisure", "sports", "swimming", "pool")): return "leisure"
+    if any(w in nm for w in ("school", "college", "academy")): return "school"
+    return None
 street_names = {}
 for e in osm["elements"]:
     t = e.get("tags", {})
     if e["type"] == "node":
         continue
+    use = building_use(t)
+    if use:
+        for ring in outer_rings(e):
+            if ring and ring[0] == ring[-1]: ring = ring[:-1]
+            if len(ring) >= 3:
+                g = Polygon(ring)
+                use_polys.append((g if g.is_valid else g.buffer(0), use, "building" in t))
     if "building" in t:
         osm_buildings.append(t)
         continue
@@ -273,9 +295,129 @@ def interior(m):
     return i if i.sum() >= 3 else m
 
 
+def smooth_med(win, mask):
+    """3x3 median of the LiDAR heights, only using cells inside the footprint."""
+    import warnings
+    a = np.where(mask, win, np.nan)
+    pd = np.pad(a, 1, constant_values=np.nan)
+    st = np.stack([pd[i:i + a.shape[0], j:j + a.shape[1]] for i in range(3) for j in range(3)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = np.nanmedian(st, axis=0)
+    return np.where(mask, out, np.nan)
+
+
+def height_levels(vals, n):
+    """Distinct roof heights in a footprint: peaks of the height histogram at least 2.2 m apart."""
+    top = float(vals.max())
+    bins = np.arange(0, top + 1.0, 0.5)
+    hist, _ = np.histogram(vals, bins)
+    ker = np.exp(-0.5 * (np.arange(-4, 5) / 1.5) ** 2)
+    sm = np.convolve(hist, ker / ker.sum(), "same")
+    peaks = []
+    for i in range(len(sm)):
+        if sm[i] <= 0: continue
+        if (i == 0 or sm[i] >= sm[i - 1]) and (i == len(sm) - 1 or sm[i] > sm[i + 1]):
+            hc = bins[i] + 0.25
+            mass = int(((vals > hc - 1.0) & (vals < hc + 1.0)).sum())
+            if hc >= 2.4 and mass >= max(40, 0.06 * n): peaks.append((mass, hc))
+    peaks.sort(reverse=True)
+    keep = []
+    for mass, hc in peaks:
+        if all(abs(hc - k) >= 2.2 for k in keep): keep.append(hc)
+    return sorted(keep)[:5]
+
+
+def components(mask):
+    """4-connected components of a boolean array -> list of (rows, cols) index arrays."""
+    seen = np.zeros_like(mask, bool); out = []
+    hh, ww = mask.shape
+    for r0_, c0_ in zip(*np.nonzero(mask)):
+        if seen[r0_, c0_]: continue
+        stack = [(r0_, c0_)]; seen[r0_, c0_] = True; rr, cc = [], []
+        while stack:
+            r, c = stack.pop(); rr.append(r); cc.append(c)
+            for r2, c2 in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+                if 0 <= r2 < hh and 0 <= c2 < ww and mask[r2, c2] and not seen[r2, c2]:
+                    seen[r2, c2] = True; stack.append((r2, c2))
+        out.append((np.array(rr), np.array(cc)))
+    return out
+
+
+def cells_to_poly(mask, r0, c0):
+    boxes = []
+    for r in range(mask.shape[0]):
+        row = mask[r]; c = 0; n = len(row)
+        while c < n:
+            if row[c]:
+                c1 = c
+                while c1 < n and row[c1]: c1 += 1
+                x0 = c0 + c - HALF_X; z0 = r0 + r - HALF_Z
+                boxes.append(shapely.box(x0, z0, c0 + c1 - HALF_X, z0 + 1)); c = c1
+            else: c += 1
+    if not boxes: return None
+    g = shapely.union_all(boxes)
+    return g.buffer(0.6, join_style=2).buffer(-0.6, join_style=2)
+
+
+def split_by_height(poly, win, m, r0, c0):
+    """Split a big footprint into stacked sections at the distinct roof heights the LiDAR shows
+    (e.g. a tall sports hall rising out of a lower 2-storey block). Returns [(ring, bottom, top)]."""
+    sm = smooth_med(win, m)
+    vals = sm[m]
+    vals = vals[np.isfinite(vals)]
+    if vals.size < 150: return None
+    lv = height_levels(vals, vals.size)
+    if len(lv) < 2: return None
+    L = len(lv)
+    idx = np.argmin(np.abs(np.nan_to_num(sm)[..., None] - np.array(lv)[None, None, :]), axis=2)
+    lab = np.where(m, idx, -1)
+    # mode filter (twice) to clean up rooftop clutter and edge noise
+    for _ in range(2):
+        cnt = np.zeros((L,) + m.shape)
+        for k in range(L):
+            ind = np.pad((lab == k).astype(float), 1)
+            cnt[k] = sum(ind[i:i + m.shape[0], j:j + m.shape[1]] for i in range(3) for j in range(3))
+        lab = np.where(m, np.argmax(cnt, axis=0), -1)
+    # drop small raised patches (plant rooms, rooflights): push them down a level
+    for k in range(1, L):
+        for rr, cc in components(lab >= k):
+            if len(rr) < 45: lab[rr, cc] = np.minimum(lab[rr, cc], k - 1)
+    used = sorted(set(lab[m].tolist()))
+    if len(used) < 2: return None
+    heights = {}
+    for k in used:
+        v = sm[(lab == k) & np.isfinite(sm)]
+        heights[k] = float(np.percentile(v, 70)) if v.size else lv[k]
+    parts = [(list(poly.exterior.coords)[:-1], 0.0, heights[used[0]])]
+    parent = poly
+    for a, k in enumerate(used[1:], 1):
+        g = cells_to_poly(lab >= k, r0, c0)
+        if g is None or g.is_empty: break
+        g = g.intersection(parent).simplify(0.7)
+        if g.is_empty: break
+        geoms = list(g.geoms) if g.geom_type in ("MultiPolygon", "GeometryCollection") else [g]
+        geoms = [q for q in geoms if q.geom_type == "Polygon" and q.area >= 30]
+        if not geoms: break
+        for q in geoms:
+            parts.append((list(q.exterior.coords)[:-1], heights[used[a - 1]], heights[k]))
+        parent = shapely.union_all(geoms)
+    return parts if len(parts) > 1 else None
+
+
+def use_at(poly):
+    """What OSM says the building is (or the grounds it stands in): leisure / civic / school / church / shop."""
+    c = poly.representative_point(); best = None
+    for g, use, isb in use_polys:
+        if g.contains(c):
+            if isb: return use
+            best = best or use
+    return best
+
+
 bld_mask = np.zeros((H, W), bool)
 buildings = []
-dropped = shifted = 0
+dropped = shifted = split_count = 0
 for f in ov["features"]:
     g = shape(f["geometry"])
     if g.geom_type == "MultiPolygon": g = max(g.geoms, key=lambda q: q.area)
@@ -314,28 +456,55 @@ for f in ov["features"]:
     ridge = min(ridge, 45)
     cls = (f["properties"].get("class") or "").lower()
     area = poly.area
+    use = use_at(poly) if area > 120 else None
     if cls in SMALL_CLASSES or (area < 32 and ridge < 3.8): style = 2
+    elif use == "church" or cls in ("church", "chapel", "religious"): style = 5
+    elif use in ("leisure", "civic", "shop") and area > 120: style = 6
+    elif use == "school" and area > 120: style = 8
     elif cls in IND_CLASSES: style = 4
     elif cls in BIG_CLASSES or area > 500: style = 3
-    elif cls in ("church", "chapel", "religious"): style = 5
     elif area > 260: style = 4 if ridge < 9 else 3
     else: style = 0 if rnd.random() < 0.6 else 1
     pitched = (ridge - eave) > 1.0 and area < 420 and style in (0, 1, 5)
     if not pitched:
         top = float(np.percentile(vals, 85)); eave = ridge = max(2.2, top)
     eave = max(2.2, min(eave, ridge))
-    ring = norm_ccw(ring)
-    fill_mask(bld_mask, ring)
-    buildings.append({"ring": ring, "ridge": round(ridge, 1), "eave": round(eave, 1), "base": round(base, 2),
-                      "style": style, "pitched": pitched})
-print(f"buildings: {len(buildings)} kept, {dropped} dropped (not raised in LiDAR), {shifted} nudged onto LiDAR")
+    fill_mask(bld_mask, norm_ccw(ring))
+    parts = None
+    if not pitched and area > 300 and style not in (0, 1, 2):
+        parts = split_by_height(Polygon(ring), win, m, r0, c0)
+    if parts:
+        split_count += 1
+        top_h = max(t for _, _, t in parts)
+        for k, (pr, bot, toph) in enumerate(parts):
+            st = style
+            # leisure centres: the tallest single-volume parts are the sports hall / pool hall
+            if style == 6 and use == "leisure" and toph >= 7.0 and toph >= top_h - 0.6: st = 7
+            hh_ = round(max(toph, bot + 1.0), 1)
+            buildings.append({"ring": norm_ccw(pr), "ridge": hh_, "eave": hh_, "base": round(base, 2), "style": st,
+                              "pitched": False, "bottom": round(bot, 1), "main": k == 0, "use": use})
+        continue
+    if style == 6 and use == "leisure" and eave >= 7.0: style = 7
+    buildings.append({"ring": norm_ccw(ring), "ridge": round(ridge, 1), "eave": round(eave, 1), "base": round(base, 2),
+                      "style": style, "pitched": pitched, "bottom": 0.0, "main": True, "use": use})
+print(f"buildings: {len(buildings)} parts kept, {dropped} dropped (not raised in LiDAR), {shifted} nudged onto LiDAR, {split_count} split into height sections")
 
-# front wall (faces nearest road) for doors
+# front wall (faces nearest road; public buildings face their car park) for doors / entrances
+parking_polys = [Polygon(list(zip(a[1::2], a[2::2]))) for a in areas if a[0] == "paved"]
 for b in buildings:
     pts = b["ring"]
+    front = -1
+    if not b.get("main", True):
+        b["front"] = front; continue
     cx = sum(x for x, _ in pts) / len(pts); cz = sum(z for _, z in pts) / len(pts)
     d, px, pz, s = nearest_road(cx, cz)
-    front = -1
+    if b["style"] in (6, 7, 8):
+        fp = Polygon(pts)
+        for pp in parking_polys:
+            dd = fp.distance(pp)
+            if dd < 35 and pp.area > 300 and dd < d:
+                q = pp.exterior.interpolate(pp.exterior.project(shapely.Point(cx, cz)))
+                d, px, pz, s = dd, q.x, q.y, True
     if s is not None and d < 40:
         dx, dz = px - cx, pz - cz; l = math.hypot(dx, dz) or 1; best = -0.3
         for i in range(len(pts)):
@@ -544,9 +713,9 @@ print("spawn (43 Champagne Avenue estimate):", spawn)
 # ---------------------------------------------------------------- write
 out_b = []
 for b in buildings:
-    out_b.append([b["ridge"], b["eave"], b["base"], b["style"], b["front"], 1 if b["pitched"] else 0] + flat(b["ring"]))
+    out_b.append([b["ridge"], b["eave"], b["base"], b["style"], b["front"], 1 if b["pitched"] else 0, b["bottom"]] + flat(b["ring"]))
 result = {
-    "name": NAME, "version": 2,
+    "name": NAME, "version": 3,
     "bounds": [minX, minZ, maxX, maxZ],
     "terrain": {"step": TERRAIN_STEP, "nx": nx_t, "nz": nz_t, "x0": minX, "z0": minZ, "dm": terrain},
     "spawn": spawn,

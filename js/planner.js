@@ -162,7 +162,7 @@ function renderList() {
     const el = document.createElement('div');
     el.className = 'item' + (it.id === selected ? ' sel' : ''); el.style.borderLeftColor = PRI[it.pri].color; el.dataset.id = it.id;
     const c = centre(it), [gx, gz] = toGame(c[0], c[1]);
-    el.innerHTML = `<div class="top"><span class="num">${i + 1}</span><span class="kind">${KIND[it.kind]}</span>
+    el.innerHTML = `<div class="top"><span class="num">${i + 1}</span><span class="kind">${KIND[it.kind]}${it.src === 'game' ? ' (drawn in game)' : ''}</span>
       <select aria-label="Priority">${Object.entries(PRI).map(([k, p]) => `<option value="${k}"${k === it.pri ? ' selected' : ''}>${p.name}</option>`).join('')}</select>
       <button class="mini" data-act="go" title="Show on map">Show</button><button class="mini" data-act="del" title="Delete">&times;</button></div>
       <textarea placeholder="What should change here? e.g. add the shops, fix this building, make this path..."></textarea>
@@ -275,7 +275,7 @@ function summary() {
   const sorted = items.map((it, i) => ({ it, n: i + 1 })).sort((a, b) => order.indexOf(a.it.pri) - order.indexOf(b.it.pri) || a.n - b.n);
   for (const { it, n } of sorted) {
     const c = centre(it), [gx, gz] = toGame(c[0], c[1]);
-    let line = `#${n} [${PRI[it.pri].name.toUpperCase()}] ${KIND[it.kind]}: ${it.note ? it.note.trim().replace(/\s+/g, ' ') : '(no note)'}`;
+    let line = `#${n} [${PRI[it.pri].name.toUpperCase()}] ${KIND[it.kind]}${it.src === 'game' ? ' (drawn in game)' : ''}: ${it.note ? it.note.trim().replace(/\s+/g, ' ') : '(no note)'}`;
     line += `\n   at ${c[0].toFixed(5)}, ${c[1].toFixed(5)} (game ${Math.round(gx)}, ${Math.round(gz)})${inGame(gx, gz) ? '' : ' OUTSIDE current game map'}`;
     if (it.kind !== 'pin') {
       const g = it.pts.map(([a, b]) => toGame(a, b));
@@ -320,6 +320,13 @@ $('fileIn').addEventListener('change', async (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !/TEXTAREA|INPUT/.test(document.activeElement.tagName)) { e.preventDefault(); $('undoBtn').click(); }
+});
+
+// marks drawn inside the game (another tab) appear here straight away
+window.addEventListener('storage', (e) => {
+  if (e.key !== STORE) return;
+  try { items = JSON.parse(e.newValue || '[]'); } catch { return; }
+  render();
 });
 
 render();

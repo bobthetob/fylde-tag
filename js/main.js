@@ -3,6 +3,7 @@ import { World, roundRect } from './world.js';
 import { HandLocomotion } from './locomotion.js';
 import { Net, randomCode } from './net.js';
 import { TagGame, IT_COLOR } from './game.js';
+import { Marks, PRI } from './marks.js';
 
 const MAP_URL = 'maps/bispham.json';
 const COLORS = ['#4fb3ff', '#7be05a', '#ffd23f', '#c77dff', '#ff8fc7', '#3fe0d0', '#ff9f43', '#ffffff'];
@@ -98,6 +99,19 @@ const grips = [0, 1].map((i) => {
   return g;
 });
 const gripFor = (hand) => grips.find((g) => g.userData.handedness === hand);
+// pointing rays (for drawing map marks with a laser)
+const rays = [0, 1].map((i) => {
+  const c = renderer.xr.getController(i);
+  c.userData.handedness = null;
+  c.addEventListener('connected', (e) => { c.userData.handedness = e.data.handedness; });
+  c.addEventListener('disconnected', () => { c.userData.handedness = null; });
+  rig.add(c);
+  return c;
+});
+const rayFor = (hand) => rays.find((c) => c.userData.handedness === hand);
+const laser = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 1, 6).translate(0, 0.5, 0).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: '#ffffff', fog: false, transparent: true, opacity: 0.8 }));
+laser.visible = false; scene.add(laser);
 
 // my hands (shown where they really are - they stop at surfaces)
 const handGeo = new THREE.SphereGeometry(0.075, 18, 12);
@@ -181,7 +195,7 @@ function buzz(hand, intensity, ms) {
 }
 
 // ---------------- world + game state ----------------
-let world = null, loco = null, game = null, net = null;
+let world = null, loco = null, game = null, net = null, marks = null;
 let spawnPoint = new THREE.Vector3();
 let started = false;
 
@@ -192,6 +206,7 @@ fetch(MAP_URL).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); ret
   scene.add(world.group);
   spawnPoint.set(map.spawn[0], 0, map.spawn[1]);
   loco = new HandLocomotion(world, rig);
+  marks = new Marks(scene, world);
   respawn();
   setStatus(`Map loaded: ${map.name} (${map.buildings.length} buildings). Pick an option above.`, 'ok');
   lockLobby(false);
@@ -290,7 +305,7 @@ ui.vr.onclick = async () => {
 function lockMouse() {
   try { const p = canvas.requestPointerLock?.(); if (p?.catch) p.catch(() => {}); } catch { /* not allowed here */ }
 }
-const desk = { on: false, vel: new THREE.Vector3(), yaw: 0, pitch: 0, keys: new Set(), fly: false, grounded: false, punch: 0 };
+const desk = { on: false, vel: new THREE.Vector3(), yaw: 0, pitch: 0, keys: new Set(), fly: false, grounded: false, punch: 0, mark: false, drawing: false, noteOpen: false };
 ui.desk.onclick = () => {
   ensureAudio();
   desk.on = true;
@@ -303,8 +318,20 @@ ui.desk.onclick = () => {
 canvas.addEventListener('click', () => {
   if (!desk.on || renderer.xr.isPresenting) return;
   if (document.pointerLockElement !== canvas) lockMouse();
-  else desk.punch = 0.25;
+  else if (!desk.mark) desk.punch = 0.25;
 });
+// marker mode: hold the left mouse button to draw on whatever the crosshair is pointing at
+canvas.addEventListener('mousedown', (e) => {
+  if (!desk.on || !desk.mark || e.button !== 0 || document.pointerLockElement !== canvas || !marks) return;
+  marks.begin(); desk.drawing = true;
+});
+document.addEventListener('mouseup', (e) => {
+  if (!desk.drawing || e.button !== 0) return;
+  desk.drawing = false;
+  const n = marks.end();
+  if (n) showToast(`Mark ${n} saved - N to add a note`, PRI[marks.pri].color);
+});
+function markInfo() { return `Drawing ON - ${PRI[marks.pri].name}`; }
 document.addEventListener('mousemove', (e) => {
   if (!desk.on || document.pointerLockElement !== canvas) return;
   desk.yaw -= e.movementX * 0.0025;
@@ -315,11 +342,32 @@ document.addEventListener('keydown', (e) => {
   desk.keys.add(e.code);
   if (e.code === 'KeyF') { desk.fly = !desk.fly; desk.vel.set(0, 0, 0); }
   if (e.code === 'KeyR') respawn();
+  if (e.code === 'KeyM' && marks) {
+    desk.mark = !desk.mark; if (desk.drawing) { marks.cancel(); desk.drawing = false; }
+    if (!desk.mark) marks.hideAim();
+    showToast(desk.mark ? `${markInfo()}: hold click to draw` : 'Drawing OFF', desk.mark ? PRI[marks.pri].color : '#ffffff');
+  }
+  if (desk.mark && marks && /^Digit[1-4]$/.test(e.code)) { marks.setPri(['high', 'med', 'low', 'idea'][+e.code.slice(5) - 1]); showToast(markInfo(), PRI[marks.pri].color); }
+  if (desk.mark && marks && e.code === 'KeyZ') showToast(marks.undo() ? 'Removed your last mark' : 'Nothing to undo');
+  if (desk.mark && marks && e.code === 'KeyN' && marks.items.length) {
+    const n = marks.items.length;
+    desk.noteOpen = true; desk.keys.clear();
+    document.exitPointerLock?.();
+    setTimeout(() => {
+      const note = prompt(`Note for mark ${n} (what should change here?)`, marks.items[n - 1].note || '');
+      if (note !== null) { marks.setNote(n, note); showToast(`Note saved on mark ${n}`); }
+      desk.noteOpen = false;
+      showToast('Click the game to carry on');
+    }, 50);
+  }
   if (e.code === 'Space' && !desk.fly && desk.grounded) desk.vel.y = 6.5;
 });
 document.addEventListener('keyup', (e) => desk.keys.delete(e.code));
+let noteGrace = 0;
 document.addEventListener('pointerlockchange', () => {
-  if (desk.on && document.pointerLockElement !== canvas && !renderer.xr.isPresenting) {
+  if (desk.noteOpen) noteGrace = performance.now() + 60000;
+  if (document.pointerLockElement === canvas) noteGrace = 0;
+  if (desk.on && document.pointerLockElement !== canvas && !renderer.xr.isPresenting && !desk.noteOpen && performance.now() > noteGrace) {
     // Esc pressed: return to lobby
     desk.on = false; ui.hud.style.display = 'none'; ui.cross.style.display = 'none'; ui.lobby.style.display = '';
   }
@@ -365,11 +413,18 @@ function updateDesktop(dt) {
   const R = new THREE.Vector3(0.25, -0.3 + (desk.punch > 0 ? 0.15 : 0), -reach).applyMatrix4(camera.matrixWorld);
   myHands[0].position.copy(L); myHands[1].position.copy(R);
   myHands.forEach((h) => (h.visible = true));
+  if (desk.mark && marks) {
+    const o = new THREE.Vector3(), d = new THREE.Vector3();
+    camera.getWorldPosition(o); camera.getWorldDirection(d);
+    const p = marks.aim(o, d);
+    if (desk.drawing) marks.add(p);
+  }
   return { l: L, r: R };
 }
 
 // ---------------- VR per-frame ----------------
 let snapReady = true, respawnHeld = false;
+const vrMark = { on: false, a: false, x: false, lt: false, drawing: false };
 function updateVR(dt) {
   renderer.xr.updateCamera(camera);
   const headLocal = camera.position.clone();
@@ -403,6 +458,36 @@ function updateVR(dt) {
       rig.rotateY(ang);
     } else if (Math.abs(x) < 0.3) snapReady = true;
   }
+  // map marks: A = drawing on/off, X = change colour, hold right trigger = draw with the laser, left trigger = undo
+  const lgp = lg?.userData.source?.gamepad, rgp = rs;
+  const btn = (gp, i) => !!gp?.buttons?.[i]?.pressed;
+  if (marks) {
+    const a = btn(rgp, 4), x = btn(lgp, 4), lt = btn(lgp, 0), rt = btn(rgp, 0);
+    if (a && !vrMark.a) {
+      vrMark.on = !vrMark.on;
+      if (!vrMark.on) { if (vrMark.drawing) { marks.cancel(); vrMark.drawing = false; } marks.hideAim(); laser.visible = false; }
+      showToast(vrMark.on ? `${markInfo()}: hold trigger` : 'Drawing OFF', vrMark.on ? PRI[marks.pri].color : '#ffffff');
+    }
+    if (vrMark.on && x && !vrMark.x) { marks.cyclePri(); showToast(markInfo(), PRI[marks.pri].color, 1.5); }
+    if (vrMark.on && lt && !vrMark.lt) showToast(marks.undo() ? 'Removed your last mark' : 'Nothing to undo', '#ffffff', 1.5);
+    vrMark.a = a; vrMark.x = x; vrMark.lt = lt;
+    const ray = rayFor('right');
+    if (vrMark.on && ray) {
+      const o = new THREE.Vector3(), q = new THREE.Quaternion();
+      ray.getWorldPosition(o); ray.getWorldQuaternion(q);
+      const d = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+      const p = marks.aim(o, d);
+      laser.visible = true; laser.material.color.set(PRI[marks.pri].color);
+      laser.position.copy(o); laser.quaternion.copy(q); laser.scale.set(1, 1, p ? o.distanceTo(p) : 60);
+      if (rt && !vrMark.drawing) { marks.begin(); vrMark.drawing = true; }
+      if (vrMark.drawing) marks.add(p);
+      if (!rt && vrMark.drawing) {
+        vrMark.drawing = false;
+        const n = marks.end();
+        if (n) { showToast(`Mark ${n} saved`, PRI[marks.pri].color, 1.5); buzz('right', 0.4, 40); }
+      }
+    }
+  }
   const pressB = [lg, rg].some((g) => g?.userData.source?.gamepad?.buttons?.[5]?.pressed);
   if (pressB && !respawnHeld) respawn();
   respawnHeld = pressB;
@@ -412,7 +497,7 @@ function updateVR(dt) {
 }
 
 // handy for debugging from the browser console
-window.__fylde = { rig, camera, desk, scene, get world() { return world; }, get game() { return game; }, get loco() { return loco; } };
+window.__fylde = { rig, camera, desk, scene, get world() { return world; }, get game() { return game; }, get loco() { return loco; }, get marks() { return marks; } };
 
 // ---------------- main loop ----------------
 const clock = new THREE.Clock();
@@ -443,10 +528,11 @@ renderer.setAnimationLoop(() => {
         game.net ? `Room ${roomCode}  -  ${game.count} player${game.count === 1 ? '' : 's'}` : 'Solo',
         game.message,
       ];
+      if ((desk.mark || vrMark.on) && marks) lines[2] = markInfo();
       drawWatch(lines, it);
       if (desk.on) {
         const t = performance.now() < deskToastUntil ? `\n>> ${deskToast}` : '';
-        ui.hud.textContent = `${lines[0]}\n${lines[1]}\n${lines[2]}${t}\n\nWASD move | mouse look | Space jump | F fly${desk.fly ? ' (ON)' : ''} | R respawn | click = tag swipe`;
+        ui.hud.textContent = `${lines[0]}\n${lines[1]}\n${lines[2]}${t}\n\nWASD move | mouse look | Space jump | F fly${desk.fly ? ' (ON)' : ''} | R respawn | ${desk.mark ? 'M drawing ON: hold click = draw, 1-4 colour, Z undo, N note' : 'click = tag swipe | M draw on map'}`;
       }
     }
     if (toast.mesh.visible && performance.now() > toastUntil) toast.mesh.visible = false;

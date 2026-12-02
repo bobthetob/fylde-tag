@@ -10,7 +10,7 @@ Arm-swing VR tag on a map of real Bispham streets. Runs in the Meta Quest Browse
 - `js/net.js`: multiplayer rooms (PeerJS, peer-to-peer)
 - `maps/bispham.json`: the map, generated from OpenStreetMap
 - `js/textures.js`: brick, render, roof tile, window and door textures (drawn in code)
-- `tools/build_map.py`: turns OpenStreetMap + tree survey data into a map file
+- `tools/build_map.py`: builds the map from the open datasets below (raw downloads go in `tools/data/`, not uploaded)
 
 ## Run on this PC (desktop preview)
 ```
@@ -26,14 +26,25 @@ VR needs an `https://` address, so the headsets need a hosted copy.
 4. Settings -> Pages -> Source: "Deploy from a branch", branch `main`, folder `/ (root)`
 5. After a minute it's live at `https://<your-username>.github.io/fylde-tag/`
 
-## Notes
-- Trees are real: positions, heights and canopy sizes come from Forest Research's
-  "Trees Outside Woodland" map (measured by aircraft LiDAR in 2018). Tree groups are filled with
-  individual trees inside their real outlines.
-- Some houses are generated: OpenStreetMap is missing buildings on many Bispham streets, so
-  the builder fills those streets with houses. Real mapped buildings are kept as they are.
+## Where the map comes from (all open data)
+- **Ground height / hills**: Environment Agency LiDAR 1 m terrain model (laser-scanned from a plane).
+- **Buildings**: Overture Maps outlines (OpenStreetMap + Microsoft's imagery-traced footprints), each one
+  checked against the LiDAR surface model: real roof heights, pitched vs flat roofs, outlines nudged onto the scan,
+  and anything that isn't actually raised is dropped.
+- **Trees**: Forest Research "Trees Outside Woodland" tells us where trees are; each tree is placed on the actual
+  treetop found in the LiDAR scan, at its measured height.
+- **Fences**: HM Land Registry property boundaries. Where the LiDAR shows something standing on a boundary
+  (fence, wall or hedge) its measured height is used; open-plan front gardens are left open; back-garden
+  boundaries with no clear scan default to a 1.8 m fence.
+- **Roads, paths, parks, water, names**: OpenStreetMap.
+- **Not surveyed**: parked cars and street lamps are placed in typical spots, not real ones.
+- **Start point**: 43 Champagne Avenue is estimated from the postcode and the house outlines.
 - Multiplayer connects headsets directly. It works best when everyone is on home Wi-Fi.
-  Some mobile/school networks block direct connections.
 
 Map data (c) OpenStreetMap contributors (ODbL).
 Tree data (c) Forestry Commission copyright and/or database right, Open Government Licence v3.0.
+LiDAR (c) Environment Agency copyright and/or database right, Open Government Licence v3.0.
+Building footprints: Overture Maps Foundation / Microsoft (ODbL).
+This information is subject to Crown copyright and database rights 2026 and is reproduced with the permission of
+HM Land Registry. The polygons (including the associated geometry, namely x, y co-ordinates) are subject to Crown
+copyright and database rights 2026 Ordnance Survey 100026316.

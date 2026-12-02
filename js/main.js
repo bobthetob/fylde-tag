@@ -199,8 +199,8 @@ fetch(MAP_URL).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); ret
 }).catch((e) => setStatus('Could not load the map: ' + e.message, 'err'));
 
 function respawn() {
-  const p = world.findOpenSpot(spawnPoint.x, spawnPoint.z, 8);
-  rig.position.set(p.x, 0.3, p.z);
+  const p = world.findOpenSpot(spawnPoint.x, spawnPoint.z, 3);
+  rig.position.set(p.x, p.y + 0.3, p.z);
   if (loco) loco.reset();
   desk.vel.set(0, 0, 0);
 }
@@ -406,7 +406,7 @@ function updateVR(dt) {
   const pressB = [lg, rg].some((g) => g?.userData.source?.gamepad?.buttons?.[5]?.pressed);
   if (pressB && !respawnHeld) respawn();
   respawnHeld = pressB;
-  if (rig.position.y < -20) respawn();
+  if (rig.position.y < world.terrain.min - 20) respawn();
 
   return { l: handLocal[0] ? loco.hands[0].actual : null, r: handLocal[1] ? loco.hands[1].actual : null };
 }

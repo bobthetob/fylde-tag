@@ -1,3 +1,4 @@
 tools/osm_*.json
 tools/tow_*.json
+tools/data/
 __pycache__/

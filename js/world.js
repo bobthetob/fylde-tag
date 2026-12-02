@@ -2,6 +2,8 @@
 // and provides sphere collision against it.
 import * as THREE from 'three';
 import { makeAtlas, makeAtlasMaterial, makeGroundTexture, T, HOUSE_WALLS } from './textures.js';
+import { addSwing, addClimbingFrame, addShop, houseHelpers } from './props.js';
+import { addTudorHouse } from './house.js';
 
 const CELL = 16;      // collision grid cell (m)
 const CHUNK = 250;    // render chunk (m)
@@ -301,6 +303,13 @@ export class World {
     this._addTrees(map.trees, rand);
     this._addLamps(map.lamps || []);
     this._addCars(map.cars || []);
+    // hand-placed extras (playground kit, shops you can walk into)
+    for (const pr of map.props || []) {
+      if (pr[0] === 'swing') addSwing(this, pr[1], pr[2], pr[3] || 0);
+      else if (pr[0] === 'climb') addClimbingFrame(this, pr[1], pr[2], pr[3] || 0);
+      else if (pr[0] === 'shop') addShop(this, pr[1]);
+      else if (pr[0] === 'house') addTudorHouse(this, pr[1], houseHelpers);
+    }
 
     // ---- place-name signs ----
     const seen = new Set();
@@ -703,7 +712,8 @@ export class World {
           if (p.y - r > top) continue;
           const up = top + r - p.y, side = res.d + r;
           if (testOnly) return true;
-          if (up <= side) { p.y = top + r; n.set(0, 1, 0); }
+          if (b.ceil && p.y < (b.base + top) / 2) { p.y = b.base - r; n.set(0, -1, 0); }   // a ceiling: push down, not through
+          else if (up <= side) { p.y = top + r; n.set(0, 1, 0); }
           else { const dx = res.x - p.x, dz = res.z - p.z, l = Math.hypot(dx, dz) || 1; p.x += dx / l * side; p.z += dz / l * side; n.set(dx / l, 0, dz / l); }
           hit = true;
         } else if (p.y <= b.eave) {

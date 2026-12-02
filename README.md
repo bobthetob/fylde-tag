@@ -11,6 +11,11 @@ Arm-swing VR tag on a map of real Bispham streets. Runs in the Meta Quest Browse
 - `maps/bispham.json`: the map, generated from OpenStreetMap
 - `js/textures.js`: brick, render, roof tile, window and door textures (drawn in code)
 - `tools/build_map.py`: builds the map from the open datasets below (raw downloads go in `tools/data/`, not uploaded)
+- `tools/download_data.sh`: downloads those datasets for the map area (`bash tools/download_data.sh`)
+- `tools/manual.json`: hand edits on top of the survey (fence gaps, extra paths, playground kit, walk-in shops,
+  modelled houses), mostly requests made with the Map planner
+- `planner.html` + `js/planner.js`: the Map planner (whole map from above, draw and prioritise changes)
+- `js/marks.js`: drawing on the map inside the game; `js/props.js`, `js/house.js`: playground kit, walk-in shop, modelled house
 
 ## Run on this PC (desktop preview)
 ```

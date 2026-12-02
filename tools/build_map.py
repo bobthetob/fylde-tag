@@ -27,12 +27,16 @@ SPAWN_POSTCODE = (53.860464, -3.02183)   # FY5 3UD (Champagne Avenue)
 SPAWN_STREET = "Champagne Avenue"
 
 # raster window (BNG), 1 m cells, row 0 = north edge
-RE0, RN1 = 331700, 441620
+RE0, RN1 = 331700, 442690
 EC, NC = 332710, 440460         # map centre
-HALF_X, HALF_Z = 1010, 1160
+# map extent in local metres (x east, z south); the centre stays put so saved marks and the spawn keep their places
+minX, maxX, minZ, maxZ = -1010, 1770, -2230, 1160
+OX, OZ = -minX, -minZ            # raster column = x + OX, row = z + OZ
 TERRAIN_STEP = 8                # terrain grid spacing (m)
 
 pyproj.network.set_network_enabled(True)
+MANUAL = json.load(open(os.path.join(HERE, "manual.json"), encoding="utf-8"))
+extra_solids = []   # hand-placed solids (shops, modelled houses): no fences or trees through them
 TR = Transformer.from_crs("EPSG:4326", "EPSG:27700", always_xy=True)
 rnd = random.Random(7)
 
@@ -46,18 +50,17 @@ def bng_to_xz(e, n):
     return (e - EC, -(n - NC))
 
 
-minX, maxX, minZ, maxZ = -HALF_X, HALF_X, -HALF_Z, HALF_Z
 
 # ---------------------------------------------------------------- rasters
 dtm = np.load(os.path.join(D, "dtm.npy"))
 dsm = np.load(os.path.join(D, "dsm.npy"))
 H, W = dtm.shape
 ndsm = np.clip(dsm - dtm, 0, 80)
-DATUM = float(np.floor(dtm.min()))
+DATUM = 3.0   # fixed height reference (m above sea level) so saved marks keep their heights when the map grows
 
 
 def rc(x, z):
-    return int(math.floor(z + HALF_Z)), int(math.floor(x + HALF_X))
+    return int(math.floor(z + OZ)), int(math.floor(x + OX))
 
 
 def ground(x, z):
@@ -69,10 +72,10 @@ def ground(x, z):
 def fill_mask(mask, poly, value=True):
     """Scanline-fill a local-coords polygon into a raster mask (cell centres)."""
     zs = [z for _, z in poly]
-    r0 = max(0, int(math.floor(min(zs) + HALF_Z))); r1 = min(H - 1, int(math.ceil(max(zs) + HALF_Z)))
+    r0 = max(0, int(math.floor(min(zs) + OZ))); r1 = min(H - 1, int(math.ceil(max(zs) + OZ)))
     n = len(poly)
     for r in range(r0, r1 + 1):
-        zc = r - HALF_Z + 0.5
+        zc = r - OZ + 0.5
         xs = []
         for i in range(n):
             (x1, z1), (x2, z2) = poly[i], poly[(i + 1) % n]
@@ -80,23 +83,23 @@ def fill_mask(mask, poly, value=True):
                 xs.append(x1 + (zc - z1) * (x2 - x1) / (z2 - z1))
         xs.sort()
         for k in range(0, len(xs) - 1, 2):
-            c0 = max(0, int(math.ceil(xs[k] + HALF_X - 0.5))); c1 = min(W - 1, int(math.floor(xs[k + 1] + HALF_X - 0.5)))
+            c0 = max(0, int(math.ceil(xs[k] + OX - 0.5))); c1 = min(W - 1, int(math.floor(xs[k + 1] + OX - 0.5)))
             if c1 >= c0:
                 mask[r, c0:c1 + 1] = value
 
 
 def poly_cells(poly):
     zs = [z for _, z in poly]; xs = [x for x, _ in poly]
-    r0 = max(0, int(math.floor(min(zs) + HALF_Z)) - 1); r1 = min(H, int(math.ceil(max(zs) + HALF_Z)) + 1)
-    c0 = max(0, int(math.floor(min(xs) + HALF_X)) - 1); c1 = min(W, int(math.ceil(max(xs) + HALF_X)) + 1)
+    r0 = max(0, int(math.floor(min(zs) + OZ)) - 1); r1 = min(H, int(math.ceil(max(zs) + OZ)) + 1)
+    c0 = max(0, int(math.floor(min(xs) + OX)) - 1); c1 = min(W, int(math.ceil(max(xs) + OX)) + 1)
     if r1 <= r0 or c1 <= c0:
         return None
     m = np.zeros((r1 - r0, c1 - c0), bool)
-    sub = [(x - (c0 - HALF_X) - HALF_X + HALF_X, z) for x, z in poly]
+    sub = [(x - (c0 - OX) - OX + OX, z) for x, z in poly]
     # fill into a small local mask
     tmp = np.zeros((H, W), bool) if False else None
-    zs_l = [z + HALF_Z - r0 for _, z in poly]
-    xs_l = [x + HALF_X - c0 for x, _ in poly]
+    zs_l = [z + OZ - r0 for _, z in poly]
+    xs_l = [x + OX - c0 for x, _ in poly]
     n = len(poly)
     for r in range(r1 - r0):
         zc = r + 0.5
@@ -246,7 +249,11 @@ for e in osm["elements"]:
             if kind == "wood": wood_polys.append(ring)
             if "name" in t and abs(signed_area(ring)) > 3000:
                 c = Polygon(ring).representative_point(); labels.append([t["name"], round(c.x, 1), round(c.y, 1)])
-print(f"OSM: {len(roads)} roads/paths, {len(areas)} areas")
+for mp in MANUAL.get("paths", []):
+    roads.append([mp["width"], 1] + flat([tuple(q) for q in mp["pts"]], 1))
+for ma in MANUAL.get("areas", []):
+    areas.append([ma["kind"]] + flat(norm_ccw([tuple(q) for q in ma["pts"]]), 1))
+print(f"OSM: {len(roads)} roads/paths, {len(areas)} areas (incl. manual)")
 
 # road segments index (for fronts, fences, lamps)
 segs = []
@@ -352,8 +359,8 @@ def cells_to_poly(mask, r0, c0):
             if row[c]:
                 c1 = c
                 while c1 < n and row[c1]: c1 += 1
-                x0 = c0 + c - HALF_X; z0 = r0 + r - HALF_Z
-                boxes.append(shapely.box(x0, z0, c0 + c1 - HALF_X, z0 + 1)); c = c1
+                x0 = c0 + c - OX; z0 = r0 + r - OZ
+                boxes.append(shapely.box(x0, z0, c0 + c1 - OX, z0 + 1)); c = c1
             else: c += 1
     if not boxes: return None
     g = shapely.union_all(boxes)
@@ -429,6 +436,10 @@ for f in ov["features"]:
     ring = list(poly.exterior.coords)[:-1]
     cx, cz = poly.centroid.x, poly.centroid.y
     if not inside_bounds(cx, cz, -2): continue
+    hit_house = next((hs for hs in MANUAL.get("houses", []) if math.hypot(cx - hs["at"][0], cz - hs["at"][1]) < hs.get("replace_radius", 8)), None)
+    if hit_house is not None:
+        hit_house.setdefault("_rings", []).append(ring)
+        continue
     pc = poly_cells(ring)
     if pc is None: continue
     r0, c0, m = pc
@@ -516,6 +527,113 @@ for b in buildings:
             if sc > best: best, front = sc, i
     b["front"] = front
 
+# ---------------------------------------------------------------- hand-placed: walk-in shops, modelled houses
+def rect_pieces(fp, cell=0.25, min_area=6.0):
+    """Split a roughly right-angled outline into rectangular wings: repeatedly take the largest rectangle
+    (in the outline's own frame) that fits inside, then grow each back out to the walls."""
+    from shapely import affinity
+    from shapely.geometry import box
+    from shapely.prepared import prep
+    cs = list(fp.minimum_rotated_rectangle.exterior.coords)
+    e = max([(cs[i], cs[i + 1]) for i in range(2)], key=lambda q: math.dist(*q))
+    ang = math.atan2(e[1][1] - e[0][1], e[1][0] - e[0][0])
+    org = fp.centroid
+    r = affinity.rotate(fp, -ang, origin=org, use_radians=True)
+    x0, y0, x1, y1 = r.bounds
+    nx, ny = int(math.ceil((x1 - x0) / cell)), int(math.ceil((y1 - y0) / cell))
+    pr = prep(r.buffer(0.2))
+    grid = np.array([[pr.contains(shapely.Point(x0 + (i + 0.5) * cell, y0 + (j + 0.5) * cell)) for i in range(nx)] for j in range(ny)])
+    out = []
+    while grid.sum() * cell * cell > min_area:
+        # largest all-true rectangle (histogram method)
+        h = np.zeros(nx, int); best = (0, 0, 0, 0, 0)
+        for j in range(ny):
+            h = np.where(grid[j], h + 1, 0)
+            st = []
+            for i in range(nx + 1):
+                hi = h[i] if i < nx else 0
+                start = i
+                while st and st[-1][1] >= hi:
+                    si, sh_ = st.pop()
+                    a = sh_ * (i - si)
+                    if a > best[0]: best = (a, si, i, j - sh_ + 1, j + 1)
+                    start = si
+                st.append((start, hi))
+        a, i0, i1, j0, j1 = best
+        if a * cell * cell < min_area: break
+        grid[j0:j1, i0:i1] = False
+        rect = box(x0 + i0 * cell, y0 + j0 * cell, x0 + i1 * cell, y0 + j1 * cell)
+        out.append(rect)
+    pieces = []
+    for rect in out:
+        g = rect.buffer(0.5, join_style=2).intersection(r)
+        g = max(getattr(g, "geoms", [g]), key=lambda q: q.area)
+        pieces.append(affinity.rotate(g.minimum_rotated_rectangle.intersection(r.buffer(0.05)).simplify(0.05), ang, origin=org, use_radians=True))
+    return [q for q in pieces if q.geom_type == "Polygon"] or [fp]
+
+
+props = [list(pr) for pr in MANUAL.get("props", [])]
+for sh in MANUAL.get("shops", []):
+    P = shapely.Point(*sh["at"])
+    idx = next((i for i, b in enumerate(buildings) if b.get("main", True) and Polygon(b["ring"]).contains(P)), None)
+    if idx is None:
+        print("shop: no building at", sh["at"]); continue
+    b = buildings[idx]
+    fp = Polygon(b["ring"])
+    ups = [i for i, q in enumerate(buildings) if i != idx and q.get("bottom", 0) > 0 and fp.buffer(0.5).contains(Polygon(q["ring"]))]
+    top = max([b["ridge"]] + [buildings[i]["ridge"] for i in ups])
+    for i in sorted(ups + [idx], reverse=True): buildings.pop(i)
+    extra_solids.append(fp)
+    # shop floor = highest ground under the outline (the game raises the floor to it)
+    pc_ = poly_cells(b["ring"])
+    floor = b["base"]
+    if pc_:
+        r0_, c0_, m_ = pc_
+        floor = max(floor, float(dtm[r0_:r0_ + m_.shape[0], c0_:c0_ + m_.shape[1]][m_].max()) - DATUM)
+    floor = round(floor + 0.06, 2)
+    lift = floor - b["base"]
+    props.append(["shop", {"pts": [[round(x, 2), round(z, 2)] for x, z in b["ring"]], "base": floor,
+                           "front": b["front"], "name": sh["name"], "upper": True, "render": sh.get("render", True)}])
+    # single-storey shop: a pitched roof sits on the shop walls (eaves at the ceiling, ridge at the LiDAR top)
+    eave_rel = round(lift + 3.5, 2)
+    # an L/T-shaped shop gets one pitched roof per rectangular wing, so no roof hangs over the forecourt
+    for piece in rect_pieces(fp):
+        mr = piece.minimum_rotated_rectangle
+        cs = list(mr.exterior.coords)
+        minor = min(math.dist(cs[0], cs[1]), math.dist(cs[1], cs[2]))
+        rise = min(max(top, eave_rel + 1.5) - eave_rel, 0.55 * minor)
+        ring = [(round(x, 2), round(z, 2)) for x, z in norm_ccw(list(piece.exterior.coords)[:-1])]
+        buildings.append({"ring": ring, "ridge": round(eave_rel + max(0.8, rise), 1), "eave": eave_rel, "base": b["base"],
+                          "style": 2, "pitched": True, "bottom": round(eave_rel - 0.05, 2), "main": False, "front": -1})
+    print(f"shop: {sh['name']} in a {fp.area:.0f} m2 building, front edge {b['front']}, upper part {top > 4.6} (top {top:.1f} m)")
+
+for hs in MANUAL.get("houses", []):
+    x, z = hs["at"]
+    d, px, pz, sg = nearest_road(x, z)
+    want = math.atan2(-(px - x), -(pz - z))          # local -z (front) faces the road
+    # square the house up with the surveyed outline it replaces
+    a = want
+    if hs.get("_rings"):
+        mr = Polygon(max(hs["_rings"], key=lambda r: Polygon(r).area)).minimum_rotated_rectangle
+        cs = list(mr.exterior.coords)
+        best = None
+        for i in range(4):
+            ex, ez = cs[i + 1][0] - cs[i][0], cs[i + 1][1] - cs[i][1]
+            base_a = math.atan2(ex, ez)
+            for k in range(4):
+                cand = base_a + k * math.pi / 2
+                diff = abs((cand - want + math.pi) % (2 * math.pi) - math.pi)
+                if best is None or diff < best[0]: best = (diff, cand)
+        a = best[1]
+    props.append(["house", {"x": x, "z": z, "a": round(a, 4), "model": hs.get("model", "tudor")}])
+    # 14 x 12 m plot of house + garage: keep trees and fences out of it
+    c, s_ = math.cos(a), math.sin(a)
+    w = lambda u, v: (x + u * c + v * s_, z - u * s_ + v * c)
+    rect = [w(-7.2, -2.2), w(7.2, -2.2), w(7.2, 10.5), w(-7.2, 10.5)]
+    extra_solids.append(Polygon(rect))
+    fill_mask(bld_mask, norm_ccw(rect))
+    print(f"house: {hs.get('model')} at {x},{z} facing the road ({d:.0f} m away), replaced {len(hs.get('_rings', []))} surveyed outline(s)")
+
 # ---------------------------------------------------------------- trees (TOW outlines + LiDAR canopy peaks)
 tow = json.load(open(os.path.join(HERE, "tow_bispham.json"), encoding="utf-8"))
 veg_mask = np.zeros((H, W), bool)
@@ -537,7 +655,7 @@ for f in tow["features"]:
             if not m.any(): continue
             idx = np.argmax(np.where(m, win, -1))
             rr, cc = divmod(int(idx), m.shape[1])
-            x, z = c0 + cc - HALF_X + 0.5, r0 + rr - HALF_Z + 0.5
+            x, z = c0 + cc - OX + 0.5, r0 + rr - OZ + 0.5
             h = float(win[rr, cc])
             if h < 2.5: h = p.get("maxht") or 5
             if inside_bounds(x, z) and not bld_mask[r0 + rr, c0 + cc]:
@@ -557,7 +675,7 @@ for dr in range(5):
         np.maximum(lmax, pad[dr:dr + H, dc:dc + W], out=lmax)
 peaks = cand & (ndsm >= lmax - 1e-4)
 pr, pcs = np.nonzero(peaks)
-pts = np.stack([pcs - HALF_X + 0.5, pr - HALF_Z + 0.5], 1)
+pts = np.stack([pcs - OX + 0.5, pr - OZ + 0.5], 1)
 hts = ndsm[pr, pcs]
 # thin out peaks closer than 3 m (keep the taller)
 order = np.argsort(-hts)
@@ -587,7 +705,7 @@ for p in parcels:
     if len(ring) < 4: continue
     lines.append(LineString(ring))
 boundary = unary_union(lines)                      # merges shared edges between neighbours
-blds = unary_union([Polygon(b["ring"]).buffer(0.25) for b in buildings])
+blds = unary_union([Polygon(b["ring"]).buffer(0.25) for b in buildings] + [g.buffer(0.25) for g in extra_solids])
 boundary = boundary.difference(blds)               # no fences through houses (party walls)
 boundary = boundary.intersection(shapely.box(minX, minZ, maxX, maxZ))
 merged = linemerge(boundary) if boundary.geom_type == "MultiLineString" else boundary
@@ -635,6 +753,38 @@ for g in geoms:
             fences.append([round(ax, 2), round(az, 2), round(bx, 2), round(bz, 2), round(h, 1)])
             fence_len += L / n
 print(f"fences: {len(fences)} pieces, {fence_len/1000:.1f} km; {skipped_open} open front-garden pieces left open")
+
+
+def cut_fences(px, pz, width):
+    """Remove the part of any fence within width/2 of (px, pz)."""
+    global fences
+    out, cut = [], 0
+    for f in fences:
+        ax, az, bx, bz, h = f
+        ex, ez = bx - ax, bz - az; L = math.hypot(ex, ez) or 1e-9
+        t = ((px - ax) * ex + (pz - az) * ez) / (L * L)
+        qx, qz = ax + ex * max(0, min(1, t)), az + ez * max(0, min(1, t))
+        dd = math.hypot(px - qx, pz - qz)
+        if dd > width / 2:
+            out.append(f); continue
+        half = math.sqrt(max(0.0, (width / 2) ** 2 - dd * dd)) / L
+        t0, t1 = t - half, t + half
+        if t0 > 0.02: out.append([ax, az, round(ax + ex * t0, 2), round(az + ez * t0, 2), h])
+        if t1 < 0.98: out.append([round(ax + ex * t1, 2), round(az + ez * t1, 2), bx, bz, h])
+        cut += 1
+    fences = out
+    return cut
+
+
+for g in MANUAL.get("fence_gaps", []):
+    print("fence gap at", g["at"], "cut", cut_fences(g["at"][0], g["at"][1], g.get("width", 1.6)), "piece(s)")
+for mp in MANUAL.get("paths", []):
+    line = LineString(mp["pts"]); n_cut = 0
+    for f in list(fences):
+        ip = line.intersection(LineString([(f[0], f[1]), (f[2], f[3])]))
+        if not ip.is_empty and ip.geom_type == "Point":
+            n_cut += cut_fences(ip.x, ip.y, mp["width"] + 0.6)
+    print("path", mp["pts"][0], "->", mp["pts"][-1], "cut through", n_cut, "fence piece(s)")
 
 # ---------------------------------------------------------------- street lamps + parked cars (typical, not surveyed)
 def in_building(x, z):
@@ -720,7 +870,7 @@ result = {
     "terrain": {"step": TERRAIN_STEP, "nx": nx_t, "nz": nz_t, "x0": minX, "z0": minZ, "dm": terrain},
     "spawn": spawn,
     "buildings": out_b, "roads": roads, "areas": areas, "trees": trees, "fences": fences,
-    "lamps": lamps, "cars": cars, "labels": labels,
+    "lamps": lamps, "cars": cars, "labels": labels, "props": props,
     "credit": "OpenStreetMap contributors (ODbL); Overture Maps / Microsoft building footprints (ODbL); "
               "Environment Agency LiDAR (OGL); Forest Research Trees Outside Woodland (OGL); "
               "HM Land Registry INSPIRE polygons, Crown copyright and database rights, OS 100026316",

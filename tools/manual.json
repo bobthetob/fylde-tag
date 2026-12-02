@@ -1,0 +1,22 @@
+{
+  "_about": "Hand edits applied on top of the surveyed data by build_map.py. Coordinates are game metres (x east, z south). Requests from the map planner, 2026-12-02.",
+  "fence_gaps": [
+    {"at": [150, -406], "width": 1.6, "why": "planner: need a gap in the fence"}
+  ],
+  "paths": [
+    {"width": 2.0, "pts": [[112, -398], [106, -397], [101, -394], [98, -390], [96, -386], [95, -378], [94, -371], [93, -367], [91, -363], [90, -362]], "why": "planner: should be a path here"}
+  ],
+  "areas": [
+    {"kind": "play", "pts": [[127.5, -442], [140.5, -442], [140.5, -430.5], [127.5, -430.5]], "why": "planner: the park (tiny climbing frame and a double swing)"}
+  ],
+  "props": [
+    ["climb", 131, -436, 0],
+    ["swing", 137.5, -437, 1.5708]
+  ],
+  "shops": [
+    {"at": [45.8, 13.0], "name": "SPAR", "why": "planner: Spar, 3 Kincraig Road (OSM node 4494118717); walk-in"}
+  ],
+  "houses": [
+    {"at": [565.1, -1101.0], "model": "tudor", "replace_radius": 9, "why": "planner #9 + user's reference photo: detached mock-Tudor house with double garage"}
+  ]
+}
